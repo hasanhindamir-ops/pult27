@@ -1,4 +1,4 @@
-var CACHE = "pult27-v4";
+var CACHE = "pult27-v6";
 self.addEventListener("install", function (e) {
   e.waitUntil(
     caches.open(CACHE)
