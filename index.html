@@ -318,6 +318,7 @@ footer b{color:var(--ember)}
       <div class="moremenu" id="moremenu">
         <button data-action="sound">🔊 Звук вкл/выкл</button>
         <button data-action="bal-edit">💰 Изменить баланс</button>
+        <button data-action="payday-edit">💵 Ожидаемая ЗП</button>
         <button data-action="export">⬇ Экспорт бэкапа</button>
         <button data-action="import">⬆ Импорт бэкапа</button>
         <button data-action="install">📲 Установить приложение</button>
@@ -365,7 +366,17 @@ function fmtD(s){var p=s.split("-");return p[2]+"."+p[1]}
 var WD=["вс","пн","вт","ср","чт","пт","сб"];
 function fmtDW(s){return fmtD(s)+" · "+WD[pISO(s).getDay()]}
 function mondayOf(s){var d=pISO(s);var off=(d.getDay()+6)%7;d.setDate(d.getDate()-off);return dISO(d)}
-function nextDOM(dom){var t=new Date();var d=new Date(t.getFullYear(),t.getMonth(),dom);if(dISO(d)<todayISO())d=new Date(t.getFullYear(),t.getMonth()+1,dom);return dISO(d)}
+function nextDOM(dom){
+  var t=new Date();
+  if(!dom||dom<=0){var e=new Date(t.getFullYear(),t.getMonth()+1,0);if(dISO(e)<todayISO())e=new Date(t.getFullYear(),t.getMonth()+2,0);return dISO(e)}
+  var d=new Date(t.getFullYear(),t.getMonth(),dom);if(dISO(d)<todayISO())d=new Date(t.getFullYear(),t.getMonth()+1,dom);return dISO(d);
+}
+function nextPaydays(){
+  var t=new Date();var d=t.getDate();
+  var p1=d<10?new Date(t.getFullYear(),t.getMonth(),10):(d<25?new Date(t.getFullYear(),t.getMonth(),25):new Date(t.getFullYear(),t.getMonth()+1,10));
+  var p2=p1.getDate()===10?new Date(p1.getFullYear(),p1.getMonth(),25):new Date(p1.getFullYear(),p1.getMonth()+1,10);
+  return [dISO(p1),dISO(p2)];
+}
 var PROMPTS=["Чем сегодня горжусь?","Что понял сегодня?","Что вымотало и как избежу завтра?","Что сегодня было хорошим?","Что сделал для цели?","Что повторю завтра?","Одна вещь на завтра?"];
 var KEY="pult27_v1";
 var state=null;
@@ -380,6 +391,7 @@ function defaultsMeta(m){
   m.envs=m.envs||[{name:"Аренда-фонд",amt:24000,rule:"неприкосновенно до 19.01"},{name:"Жизнь",amt:10000,rule:"lean по меню"},{name:"Буфер",amt:1000,rule:"непредвиденное"}];
   m.miles=m.miles||[{id:"gpu",name:"Новая видеокарта",done:false},{id:"otpusk",name:"Отпуск",done:false}];
   m.lastBackup=m.lastBackup||null;
+  m.manualAccr=m.manualAccr||{};
   return m;
 }
 function seed(){
@@ -410,9 +422,9 @@ function seed(){
     meta:defaultsMeta({start:35000}),
     days:days,
     debts:[
-      {id:"mts",name:"МТС Банк",hue:"#ffb020",hue2:"#ff7a1a",paid0:245490,rem:52214.75,plan:"19.04.2027",dom:18,amt:14499,rate:"~47% эффективная"},
-      {id:"tbank",name:"Т-Банк",hue:"#4cc9f0",hue2:"#6ea8ff",paid0:17251.57,rem:208904.43,plan:"~09.2027",dom:8,amt:16700,rate:"27,66% · фикс 16 700"},
-      {id:"yandex",name:"Яндекс Сплит",hue:"#b388ff",hue2:"#ff7ac6",paid0:19959,rem:29000,plan:"~06.2027",dom:26,amt:5000,rate:"0% · строго по графику"}
+      {id:"mts",name:"МТС Банк",hue:"#ffb020",hue2:"#ff7a1a",paid0:245490,rem:52214.75,plan:"19.04.2027",dom:18,amt:14499,rate:"~47% эффективная",intDay:0,intRate:0},
+      {id:"tbank",name:"Т-Банк",hue:"#4cc9f0",hue2:"#6ea8ff",paid0:17251.57,rem:208904.43,plan:"~09.2027",dom:0,amt:16700,rate:"фикс 16 700 · до конца месяца",intDay:10,intRate:3.83,lastInt:t},
+      {id:"yandex",name:"Яндекс Сплит",hue:"#b388ff",hue2:"#ff7ac6",paid0:19959,rem:29000,plan:"~06.2027",dom:26,amt:5000,rate:"0% · строго по графику",intDay:0,intRate:0}
     ],
     payments:[],
     tasks:taskTexts.map(function(tx,i){return {id:uid(),text:tx,week:addD(mon,i*7),done:i===0}}),
@@ -422,15 +434,19 @@ function seed(){
   };
   save();
 }
-/* ===== cash chain: ЗП приходит 10 и 25 ===== */
+/* ===== cash chain: ЗП приходит 10 и 25 (+ручная начислка) ===== */
+function manualAccr(){return state.meta.manualAccr||{}}
 function paydayFor(iso){
   var p=iso.split("-");var y=+p[0],m=+p[1],d=+p[2];
   if(d>=10&&d<=24)return iso.slice(0,8)+"25";
   return dISO(new Date(y,m,10));
 }
 function chainFor(daysArr,start){
-  var byId={};
-  if(!daysArr.length)return{byId:byId,cash:start,open:0,accr:{}};
+  var byId={};var man=manualAccr();
+  if(!daysArr.length){
+    var open0=0;for(var k0 in man){if(k0>=todayISO())open0+=man[k0]||0}
+    return{byId:byId,cash:start,open:open0,accr:{}};
+  }
   var sorted=daysArr.slice().sort(function(a,b){return a.date<b.date?-1:1});
   var map={};sorted.forEach(function(d){map[d.date]=d});
   var cur=pISO(sorted[0].date),end=pISO(sorted[sorted.length-1].date);
@@ -439,25 +455,46 @@ function chainFor(daysArr,start){
     var iso=dISO(cur);var rec=map[iso];
     if(rec){cash-=rec.expense;var k=paydayFor(iso);accr[k]=(accr[k]||0)+rec.income+rec.crowd;}
     var dd=cur.getDate();
-    if(dd===10||dd===25){var pay=accr[iso]||0;if(pay){cash+=pay;delete accr[iso];}}
+    if(dd===10||dd===25){var pay=(accr[iso]||0)+(man[iso]||0);if(pay){cash+=pay;delete accr[iso];}}
     if(rec)byId[rec.id]=cash;
     cur.setDate(cur.getDate()+1);
   }
   var open=0;for(var k2 in accr)open+=accr[k2];
+  for(var k3 in man){if(k3>isoEnd(sorted))open+=man[k3]||0}
   return {byId:byId,cash:cash,open:open,accr:accr};
 }
+function isoEnd(sorted){return sorted.length?sorted[sorted.length-1].date:todayISO()}
 function daysSorted(){return state.days.slice().sort(function(a,b){return a.date<b.date?-1:1})}
 function balances(){var c=chainFor(state.days,state.meta.start);return daysSorted().map(function(d){return {d:d,bal:c.byId[d.id]}})}
 function lastBal(){return chainFor(state.days,state.meta.start).cash}
 function netCashFlows(){return chainFor(state.days,0).cash}
 function nextPayInfo(){
-  var t=pISO(todayISO());var day=t.getDate();var pd;
-  if(day<10)pd=new Date(t.getFullYear(),t.getMonth(),10);
-  else if(day<25)pd=new Date(t.getFullYear(),t.getMonth(),25);
-  else pd=new Date(t.getFullYear(),t.getMonth()+1,10);
-  var key=dISO(pd);
+  var keys=nextPaydays();var key=keys[0];
   var c=chainFor(state.days,state.meta.start);
-  return {date:key,amt:c.accr[key]||0};
+  return {date:key,amt:(c.accr[key]||0)+(manualAccr()[key]||0)};
+}
+/* ===== автопроценты по долгу (день расчёта) ===== */
+function nextIntDate(lastISO,day){
+  var d=pISO(lastISO);
+  var c=new Date(d.getFullYear(),d.getMonth(),day);
+  if(dISO(c)<=lastISO)c=new Date(d.getFullYear(),d.getMonth()+1,day);
+  return dISO(c);
+}
+function applyInterest(){
+  var t=todayISO();var changed=false;
+  state.debts.forEach(function(b){
+    if(!b.intRate||b.intRate<=0||b.rem<=0)return;
+    if(!b.lastInt)b.lastInt=t;
+    var nd=nextIntDate(b.lastInt,b.intDay||10);
+    while(nd<=t&&b.rem>0){
+      var amt=Math.round(b.rem*b.intRate)/100;
+      b.rem=Math.round((b.rem+amt)*100)/100;
+      state.payments.unshift({id:uid(),bank:b.id,amt:amt,date:nd,type:"interest"});
+      b.lastInt=nd;changed=true;
+      nd=nextIntDate(b.lastInt,b.intDay||10);
+    }
+  });
+  if(changed)save();
 }
 function streak(k){var ds=daysSorted();var n=0;var broke=false;for(var i=ds.length-1;i>=0&&i>ds.length-90;i--){if(ds[i][k]===1)n++;else{broke=true;break}}return broke?n:n+(state.meta.base[k]||0)}
 function streakSupp(id){var ds=daysSorted();var n=0;for(var i=ds.length-1;i>=0&&i>ds.length-90;i--){var s=ds[i].supps||{};if(s[id]===1)n++;else break}return n}
@@ -465,7 +502,7 @@ function studyWeek(){var t=todayISO();var from=addD(t,-6);return daysSorted().fi
 function sportWeek(){var m=mondayOf(todayISO());return daysSorted().filter(function(d){return d.date>=m}).reduce(function(a,d){return a+(d.sport||0)},0)}
 function lastInsight(){var ds=daysSorted();for(var i=ds.length-1;i>=0;i--){if(ds[i].insight)return ds[i]}return null}
 function lastDay(){var ds=daysSorted();return ds.length?ds[ds.length-1]:null}
-function debtTotals(){var rem=0,paid=0;state.debts.forEach(function(b){rem+=b.rem;paid+=b.paid0});state.payments.forEach(function(p){paid+=p.amt});return {rem:rem,paid:paid}}
+function debtTotals(){var rem=0,paid=0;state.debts.forEach(function(b){rem+=b.rem;paid+=b.paid0});state.payments.forEach(function(p){if(p.type!=="interest")paid+=p.amt});return {rem:rem,paid:paid}}
 function weekAgg(){var map={};daysSorted().forEach(function(d){var m=mondayOf(d.date);if(!map[m])map[m]={inc:0,exp:0,crowd:0,study:0,nic:0,sug:0,cof:0,sleep:0,sport:0,n:0};var w=map[m];w.inc+=d.income;w.exp+=d.expense;w.crowd+=d.crowd;w.study+=d.study;w.nic+=d.nic;w.sug+=d.sug;w.cof+=d.cof;w.sleep+=d.sleep;w.sport+=(d.sport||0);w.n++});return map}
 function lastWeeks(n){var out=[];var m=mondayOf(todayISO());for(var i=n-1;i>=0;i--){out.push(addD(m,-i*7))}return out}
 function nextEvents(){
@@ -596,7 +633,7 @@ function vPult(){
   if(!flags.length)h+='<div class="subline">🟢 Тишина: лимиты трат, сон, платежи и бэкап — в норме.</div>';
   flags.forEach(function(f){h+='<div class="evrow"><span class="badge '+(f.t==="red"?"hot":"warm")+'">'+(f.t==="red"?"СТОП":"внимание")+'</span><span class="nm">'+f.x+'</span></div>'});
   h+='</div>';
-  h+='<div class="card s7" style="--i:1;--hue:#4cc9f0"><div class="eyebrow" style="--hue:#4cc9f0">💰 Кэш по факту<span class="ln"></span><span class="delta '+(delta>=0?"up":"down")+'">'+(delta>=0?"+":"")+rub(delta)+' за день</span><button class="btn btn-ghost btn-sm" data-action="bal-edit" title="Выставить кэш по кошельку">✎ факт</button></div><div class="kpi" data-count="'+lb+'" data-fmt="rub">0</div><div class="subline">Кэш = старт − траты + ЗП в дни 10/25. Смены начисляются, приходят в payday.</div><div style="margin-top:8px"><span class="badge warm">💵 ожидаемая ЗП · придёт '+fmtD(np.date)+': +'+rub(np.amt)+'</span></div>'+sparkSVG(vals)+'</div>';
+  h+='<div class="card s7" style="--i:1;--hue:#4cc9f0"><div class="eyebrow" style="--hue:#4cc9f0">💰 Кэш по факту<span class="ln"></span><span class="delta '+(delta>=0?"up":"down")+'">'+(delta>=0?"+":"")+rub(delta)+' за день</span><button class="btn btn-ghost btn-sm" data-action="bal-edit" title="Выставить кэш по кошельку">✎ факт</button></div><div class="kpi" data-count="'+lb+'" data-fmt="rub">0</div><div class="subline">Кэш = старт − траты + ЗП в дни 10/25. Смены начисляются, приходят в payday.</div><div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="badge warm">💵 ожидаемая ЗП · придёт '+fmtD(np.date)+': +'+rub(np.amt)+'</span><button class="btn btn-ghost btn-sm" data-action="payday-edit" title="Авто из записей + вручную за смены до старта">✎ ЗП</button></div>'+sparkSVG(vals)+'</div>';
   h+='<div class="card s5" style="--i:2;--hue:#ffb020"><div class="eyebrow">🔥 Чистые дни<span class="ln"></span></div>';
   [["nic","🏠","Дом без вейпа"],["sug","🍬","Сахар"],["cof","☕","Кофе"]].forEach(function(r){var n=streak(r[0]);var sinceTxt=n>0?("с "+fmtD(addD(todayISO(),-(n-1)))):"серия прервана — начни заново сегодня";
     h+='<div class="strow"><span class="ic">'+r[1]+'</span><div><div class="nm">'+r[2]+'</div><div class="since">'+sinceTxt+'</div></div><div class="days">'+n+'<small>дней</small></div></div>'});
@@ -670,16 +707,24 @@ function vWeek(){
   return h+"</div>";
 }
 function bankCard(b,i){
-  var paid=b.paid0+state.payments.filter(function(p){return p.bank===b.id}).reduce(function(a,p){return a+p.amt},0);
+  var pays=state.payments.filter(function(p){return p.bank===b.id});
+  var paid=b.paid0+pays.filter(function(p){return p.type!=="interest"}).reduce(function(a,p){return a+p.amt},0);
+  var extras=pays.filter(function(p){return p.type==="extra"}).reduce(function(a,p){return a+p.amt},0);
+  var ints=pays.filter(function(p){return p.type==="interest"}).reduce(function(a,p){return a+p.amt},0);
   var pct=Math.min(100,Math.round(paid/(paid+b.rem)*100));
   var closed=b.rem<=0;
   var nd=nextDOM(b.dom);var inD=diffD(nd,todayISO());
+  var domTxt=(!b.dom||b.dom<=0)?"до конца месяца":fmtD(nd);
   var h='<div class="card s4 '+(closed?"closed":"")+'" style="--i:'+i+';--hue:'+b.hue+'"><div class="bankhead"><span class="bn">'+esc(b.name)+'</span><span class="badge '+(closed?"ok":"cool")+'">'+(closed?"ЗАКРЫТ 🔥":esc(b.rate))+'</span></div>';
-  h+='<div class="bankrem" style="color:'+(closed?"var(--acid)":b.hue)+'">'+rub2(b.rem)+'</div><div class="bankpaid">выплачено '+rub(paid)+' · план нуля: '+esc(b.plan)+'</div>';
+  h+='<div class="bankrem" style="color:'+(closed?"var(--acid)":b.hue)+'">'+rub2(b.rem)+'</div><div class="bankpaid">выплачено '+rub(paid)+(extras>0?' · досрочно '+rub(extras):"")+(ints>0?' · проценты начислены '+rub(ints):"")+' · план нуля: '+esc(b.plan)+'</div>';
   h+='<div class="bar" style="--c1:'+b.hue+';--c2:'+b.hue2+'"><i style="width:'+pct+'%"></i></div><div class="subline">'+pct+'% сожжено</div>';
-  if(!closed)h+='<div class="bankfoot"><span class="badge '+(inD<=3?"hot":"warm")+'">'+fmtD(nd)+' · '+rub(b.amt)+' · через '+inD+' дн</span><button class="btn btn-acid btn-sm" data-action="pay-open" data-bank="'+b.id+'">＋ Платёж</button><button class="btn btn-ghost btn-sm" data-action="hist" data-bank="'+b.id+'">История</button><button class="btn btn-ghost btn-sm" data-action="debt-edit" data-bank="'+b.id+'" title="Параметры долга">✎</button></div>';
-  var hist=state.payments.filter(function(p){return p.bank===b.id});
-  h+='<div class="hist" id="hist-'+b.id+'"><div class="hrow"><span>до старта трекера</span><b>'+rub(b.paid0)+'</b></div>'+hist.map(function(p){return '<div class="hrow"><span>'+fmtD(p.date)+' · '+(p.type==="extra"?"досрочно":"плановый")+'</span><b>−'+rub(p.amt)+'</b></div>'}).join("")+(hist.length?"":"<div class='hrow'><span>платежей пока нет</span></div>")+'</div>';
+  if(!closed)h+='<div class="bankfoot"><span class="badge '+(inD<=3?"hot":"warm")+'">'+domTxt+' · '+rub(b.amt)+' · через '+inD+' дн</span><button class="btn btn-acid btn-sm" data-action="pay-open" data-bank="'+b.id+'">＋ Платёж / досрочно</button><button class="btn btn-ghost btn-sm" data-action="hist" data-bank="'+b.id+'">История</button><button class="btn btn-ghost btn-sm" data-action="debt-edit" data-bank="'+b.id+'" title="Параметры долга">✎</button></div>';
+  h+='<div class="hist" id="hist-'+b.id+'"><div class="hrow"><span>до старта трекера</span><b>'+rub(b.paid0)+'</b></div>'+pays.map(function(p){
+    var lbl=fmtD(p.date)+" · "+(p.type==="extra"?"досрочно":(p.type==="interest"?"проценты (расчёт)":"плановый"));
+    var val=p.type==="interest"?"+"+rub(p.amt):"−"+rub(p.amt);
+    var col=p.type==="interest"?"var(--coal)":"var(--acid)";
+    return '<div class="hrow"><span>'+lbl+'</span><b style="color:'+col+'">'+val+'</b></div>';
+  }).join("")+(pays.length?"":"<div class='hrow'><span>платежей пока нет</span></div>")+'</div>';
   return h+"</div>";
 }
 function vDebts(){
@@ -687,7 +732,7 @@ function vDebts(){
   var h='<div class="viewhead"><h1>🔥 Долги</h1><span class="sub">остаток '+rub2(tot.rem)+' · каждый платёж двигает дату влево</span></div>';
   h+='<div class="trophy"><span class="fire">🔥</span><div><b>Альфа сожжена.</b> 54 563 ₽ под 39,99% — закрыта посреди кризиса. Это доказательство, что ты умеешь.</div></div><div class="grid">';
   state.debts.forEach(function(b,i){h+=bankCard(b,i)});
-  h+='<div class="card s8" style="--i:3;--hue:#6ee7a0"><div class="eyebrow" style="--hue:#6ee7a0">Механика выхода<span class="ln"></span></div><div class="dl"><dt>МТС закрывается</dt><dd>19.04.2027 → освобождает 14 499 ₽/мес</dd><dt>Яндекс закрывается</dt><dd>~06.2027 → освобождает 5 000 ₽/мес</dd><dt>С мая freed → Т-Банк</dt><dd>в Т идёт ~36 200 ₽/мес вместо 16 700</dd><dt>Т-Банк</dt><dd>плати ФИКС 16 700, не падающую минималку</dd><dt>Яндекс 0%</dt><dd>строго по графику, досрочно не гасить</dd><dt>Излишек</dt><dd>в самый дорогой (МТС ~47%), потом Т</dd></div></div>';
+  h+='<div class="card s8" style="--i:3;--hue:#6ee7a0"><div class="eyebrow" style="--hue:#6ee7a0">Механика выхода<span class="ln"></span></div><div class="dl"><dt>МТС закрывается</dt><dd>19.04.2027 → освобождает 14 499 ₽/мес</dd><dt>Яндекс закрывается</dt><dd>~06.2027 → освобождает 5 000 ₽/мес</dd><dt>С мая freed → Т-Банк</dt><dd>в Т идёт ~36 200 ₽/мес вместо 16 700</dd><dt>Т-Банк платёж</dt><dd>фикс 16 700 до конца месяца (день = 0 в параметрах)</dd><dt>Т-Банк проценты</dt><dd>10-го числа автоначисление ~3,83%/мес на остаток — видно в истории</dd><dt>Яндекс 0%</dt><dd>строго по графику, досрочно не гасить</dd><dt>Излишек</dt><dd>в самый дорогой (МТС ~47%), потом Т</dd></div></div>';
   h+='<div class="card s4" style="--i:4;--hue:#ff5470"><div class="eyebrow" style="--hue:#ff5470">🎯 Цель<span class="ln"></span></div><div class="kpi" style="font-size:22px;color:var(--acid)">0 ₽</div><div class="subline">ноль долгов ~сентябрь 2027.<br>С AI-доходом к лету — июль–август.<br><b style="color:var(--coal)">Цель не трогаем. Меняем дела, не цель.</b></div></div>';
   return h+"</div>";
 }
@@ -705,7 +750,7 @@ function render(){
   $$(".tab, #mnav button").forEach(function(t){t.classList.toggle("on",t.dataset.view===state.ui.view)});
   var v=state.ui.view;
   var html="";
-  if(state.meta.hint)html+='<div class="hint">🌙 <span><b>Вечером 2 минуты:</b> запиши день → кэш, стрики и долг считаются сами. ЗП падает в кэш 10 и 25 числа автоматически.</span><button data-action="hint-close" title="Скрыть">✕</button></div>';
+  if(state.meta.hint)html+='<div class="hint">🌙 <span><b>Вечером 2 минуты:</b> запиши день → кэш, стрики и долг считаются сами. ЗП падает в кэш 10 и 25 числа автоматически (✎ ЗП — править вручную).</span><button data-action="hint-close" title="Скрыть">✕</button></div>';
   if(v==="pult")html+=vPult();else if(v==="journal")html+=vJournal();else if(v==="week")html+=vWeek();else if(v==="debts")html+=vDebts();else html+=vTasks();
   $("#main").innerHTML=html;
   afterRender();
@@ -783,9 +828,19 @@ function openBalDrawer(){
   var h='<div class="frow"><label>Кэш сейчас (расчётный)</label><div class="preview" style="font-size:16px"><b>'+rub(cur)+'</b> + ожидаемая ЗП '+rub(np.amt)+' ('+fmtD(np.date)+')</div></div>';
   h+='<div class="frow"><label>Сколько по факту на руках ₽</label><input type="number" id="b-fact" step="50" value="'+cur+'"></div>';
   h+='<div class="preview" id="b-preview">Стартовый кэш станет: <b>'+rub(cur-flows)+'</b></div>';
-  h+='<div class="subline" style="margin:12px 0">Смены и фриланс начисляются как «ожидаемая ЗП» и падают в кэш автоматически 10 и 25 числа. ✎ факт правит стартовый кэш под кошелёк.</div>';
+  h+='<div class="subline" style="margin:12px 0">Смены и фриланс начисляются как «ожидаемая ЗП» и падают в кэш автоматически 10 и 25 числа. ✎ факт правит стартовый кэш под кошелёк. ✎ ЗП — править начислено вручную.</div>';
   h+='<div class="frow"><button class="btn btn-danger" data-action="bal-clear" style="width:100%">🧹 Очистить журнал (демо-дни) и начать с факта</button></div>';
   openDrawer("💰 Кэш по факту",h,'<button class="btn btn-ember" style="flex:1" data-action="bal-save">Сохранить факт</button><button class="btn btn-ghost" data-action="drawer-close">Отмена</button>');
+}
+function openPaydayDrawer(){
+  var c=chainFor(state.days,state.meta.start);
+  var keys=nextPaydays();var man=manualAccr();
+  var h='<div class="subline" style="margin-bottom:12px">«Авто» — из записанных дней. «Вручную» — смены, отработанные до старта приложения. Сумма падает в кэш в день ЗП.</div>';
+  keys.forEach(function(k){
+    var auto=c.accr[k]||0;var m=man[k]||0;
+    h+='<div class="frow"><label>ЗП '+fmtD(k)+'</label><div class="preview" style="margin-bottom:8px">авто: <b>'+rub(auto)+'</b> + вручную: <b>'+rub(m)+'</b> = <b>'+rub(auto+m)+'</b></div><input type="number" class="pm-input" data-k="'+k+'" min="0" step="100" value="'+m+'" placeholder="Вручную, ₽"></div>';
+  });
+  openDrawer("💵 Ожидаемая ЗП",h,'<button class="btn btn-ember" style="flex:1" data-action="payday-save">Сохранить</button><button class="btn btn-ghost" data-action="drawer-close">Отмена</button>');
 }
 function openEnvDrawer(){
   var h='';(state.meta.envs||[]).forEach(function(e,i){
@@ -798,8 +853,10 @@ function openDebtDrawer(bankId){
   var h='<form id="debt-form">';
   h+='<div class="frow"><label>Название</label><input type="text" id="d-name" value="'+esc(b.name)+'"></div>';
   h+='<div class="fgrid"><div class="frow"><label>Остаток ₽</label><input type="number" id="d-rem" step="0.01" value="'+b.rem+'"></div><div class="frow"><label>Платёж ₽</label><input type="number" id="d-amt" value="'+b.amt+'"></div></div>';
-  h+='<div class="fgrid"><div class="frow"><label>День платежа (число)</label><input type="number" id="d-dom" min="1" max="31" value="'+b.dom+'"></div><div class="frow"><label>План нуля</label><input type="text" id="d-plan" value="'+esc(b.plan)+'"></div></div>';
+  h+='<div class="fgrid"><div class="frow"><label>День платежа (1–31; 0 = конец месяца)</label><input type="number" id="d-dom" min="0" max="31" value="'+b.dom+'"></div><div class="frow"><label>План нуля</label><input type="text" id="d-plan" value="'+esc(b.plan)+'"></div></div>';
+  h+='<div class="fgrid"><div class="frow"><label>День расчёта процентов (число)</label><input type="number" id="d-intday" min="1" max="31" value="'+(b.intDay||0)+'"></div><div class="frow"><label>% в месяц (0 = нет)</label><input type="number" id="d-intrate" step="0.01" min="0" value="'+(b.intRate||0)+'"></div></div>';
   h+='<div class="frow"><label>Подпись ставки</label><input type="text" id="d-rate" value="'+esc(b.rate)+'"></div>';
+  h+='<div class="subline">Проценты начисляются автоматически каждый месяц в день расчёта на текущий остаток и видны в истории.</div>';
   h+='</form>';
   openDrawer("✎ Параметры · "+b.name,h,'<button class="btn btn-ember" style="flex:1" data-action="debt-save" data-bank="'+b.id+'">Сохранить</button><button class="btn btn-ghost" data-action="drawer-close">Отмена</button>');
 }
@@ -851,7 +908,7 @@ function updatePreview(){
   var arr=daysSorted().filter(function(d){return !(editingId&&d.id===editingId)});
   arr.push({date:v.date,income:v.income,crowd:v.crowd,expense:v.expense,id:"__new"});
   var c=chainFor(arr,state.meta.start);
-  p.innerHTML="Кэш в этот день: <b>"+rub(c.byId["__new"]!=null?c.byId["__new"]:c.cash)+"</b> · кэш итог: <b>"+rub(c.cash)+"</b> · начислено ждёт ЗП: <b>"+rub(c.open)+"</b>";
+  p.innerHTML="Кэш в этот день: <b>"+rub(c.byId["__new"]!=null?c.byId["__new"]:c.cash)+"</b> · кэш итог: <b>"+rub(c.cash)+"</b> · ждёт ЗП: <b>"+rub(c.open)+"</b>";
 }
 function updateBalPreview(){
   var bp=$("#b-preview");if(!bp)return;
@@ -873,8 +930,8 @@ function openPay(bankId){
   var amt=Math.min(b.amt,Math.round(b.rem*100)/100);
   var h='<form id="pay-form"><input type="hidden" id="p-bank" value="'+b.id+'">';
   h+='<div class="frow"><label>Банк</label><input type="text" value="'+esc(b.name)+' · остаток '+rub2(b.rem)+'" disabled></div>';
-  h+='<div class="frow"><label>Сумма ₽</label><input type="number" id="p-amt" min="1" step="100" max="'+b.rem+'" value="'+amt+'"></div>';
-  h+='<div class="frow"><label>Дата</label><input type="date" id="p-date" value="'+todayISO()+'" max="'+todayISO()+'"></div>';
+  h+='<div class="frow"><label>Сумма ₽</label><input type="number" id="p-amt" min="1" step="100" max="'+Math.ceil(b.rem)+'" value="'+amt+'"></div>';
+  h+='<div class="frow"><label>Дата (можно прошедшую — для уже внесённых досрочек)</label><input type="date" id="p-date" value="'+todayISO()+'" max="'+todayISO()+'"></div>';
   h+='<div class="frow"><label>Тип</label><div class="seg" id="p-type"><button type="button" class="on" data-action="p-type" data-t="plan">Плановый</button><button type="button" data-action="p-type" data-t="extra">Досрочный</button></div></div>';
   h+='<div class="preview">После платежа остаток: <b id="p-after">'+rub2(Math.max(0,b.rem-amt))+'</b>'+(b.id==="yandex"?'<br><span style="color:var(--warn)">Яндекс 0% — досрочно не гаси, бесплатные деньги.</span>':"")+'</div></form>';
   openDrawer("＋ Платёж · "+b.name,h,'<button class="btn btn-acid" style="flex:1" data-action="pay-submit">Внести платёж</button><button class="btn btn-ghost" data-action="drawer-close">Отмена</button>');
@@ -903,6 +960,12 @@ document.addEventListener("click",function(e){
   else if(a==="bal-edit"){openBalDrawer();sfx("tick")}
   else if(a==="bal-save"){var fact=+$("#b-fact").value||0;state.meta.start=fact-netCashFlows();save();closeDrawer();render();sfx("save");toast("💰 Кэш выставлен по факту: "+rub(fact))}
   else if(a==="bal-clear"){var f2=+($("#b-fact")?$("#b-fact").value:0)||0;undoable("🧹 Журнал очищен",function(){state.days=[];state.meta.start=f2;state.ui.sel=[]});closeDrawer()}
+  else if(a==="payday-edit"){openPaydayDrawer();sfx("tick")}
+  else if(a==="payday-save"){
+    $$(".pm-input").forEach(function(inp){var k=inp.dataset.k;var val=Math.max(0,+inp.value||0);if(val>0)state.meta.manualAccr[k]=val;else delete state.meta.manualAccr[k];});
+    save();closeDrawer();render();sfx("save");
+    var np=nextPayInfo();toast("💵 ЗП настроена: "+fmtD(np.date)+" придёт "+rub(np.amt));
+  }
   else if(a==="env-edit"){openEnvDrawer();sfx("tick")}
   else if(a==="env-save"){
     (state.meta.envs||[]).forEach(function(e,i){
@@ -913,8 +976,14 @@ document.addEventListener("click",function(e){
   else if(a==="debt-edit"){openDebtDrawer(el.dataset.bank);sfx("tick")}
   else if(a==="debt-save"){
     var bb=state.debts.filter(function(x){return x.id===el.dataset.bank})[0];
-    if(bb){bb.name=$("#d-name").value||bb.name;bb.rem=Math.max(0,+$("#d-rem").value||0);bb.amt=+$("#d-amt").value||bb.amt;bb.dom=Math.min(31,Math.max(1,+$("#d-dom").value||bb.dom));bb.plan=$("#d-plan").value||bb.plan;bb.rate=$("#d-rate").value||bb.rate;}
-    save();closeDrawer();render();sfx("save");toast("✎ Параметры долга обновлены");
+    if(bb){
+      var oldIntDay=bb.intDay||0,oldRate=bb.intRate||0;
+      bb.name=$("#d-name").value||bb.name;bb.rem=Math.max(0,+$("#d-rem").value||0);bb.amt=+$("#d-amt").value||bb.amt;bb.dom=Math.min(31,Math.max(0,+$("#d-dom").value||0));bb.plan=$("#d-plan").value||bb.plan;bb.rate=$("#d-rate").value||bb.rate;
+      bb.intDay=Math.min(31,Math.max(1,+$("#d-intday").value||0));bb.intRate=Math.max(0,+$("#d-intrate").value||0);
+      if((bb.intDay!==oldIntDay||bb.intRate!==oldRate)&&bb.intRate>0&&!bb.lastInt)bb.lastInt=todayISO();
+      if(bb.intRate<=0)bb.lastInt=bb.lastInt||todayISO();
+    }
+    save();closeDrawer();applyInterest();render();sfx("save");toast("✎ Параметры долга обновлены");
   }
   else if(a==="supp-rename"){
     var sp=(state.meta.supps||[]).filter(function(x){return x.id===el.dataset.id})[0];
@@ -1082,6 +1151,20 @@ window.addEventListener("online",function(){netBadge();toast("● Снова о�
 window.addEventListener("offline",function(){netBadge();toast("📴 Офлайн — приложение работает, данные на устройстве")});
 if(!load())seed();
 state.meta=defaultsMeta(state.meta);
+/* миграция: Т-Банк → конец месяца + автопроценты */
+(function migrate(){
+  var changed=false;
+  state.debts.forEach(function(b){
+    if(b.id==="tbank"){
+      if(b.dom===8){b.dom=0;changed=true}
+      if(!b.intDay){b.intDay=10;b.intRate=3.83;b.lastInt=todayISO();changed=true}
+    }
+    if(b.intRate===undefined)b.intRate=0;
+    if(b.intDay===undefined)b.intDay=0;
+  });
+  if(changed)save();
+})();
+applyInterest();
 if(!state.ui)state.ui={view:"pult",chip:"all",sort:"desc",search:"",sel:[]};
 if(!state.ui.sel)state.ui.sel=[];
 soundIcon();
